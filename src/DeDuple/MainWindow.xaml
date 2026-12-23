@@ -217,7 +217,7 @@
                 </StackPanel>
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
-                            Visibility="{Binding HasScanned, Converter={StaticResource BoolToVis}}">
+                            Visibility="{Binding ShowStatsBar, Converter={StaticResource BoolToVis}}">
                     <Border Style="{StaticResource StatPillBorderStyle}">
                         <TextBlock FontSize="12">
                             <Run Text="Scanned: " Foreground="{StaticResource TextMutedBrush}" />
@@ -277,6 +277,33 @@
                             Style="{StaticResource PrimaryButtonStyle}"
                             HorizontalAlignment="Center"
                             Padding="20,9" />
+                </StackPanel>
+            </Border>
+
+            <!-- Empty State: Scanning -->
+            <Border Style="{StaticResource CardBorderStyle}"
+                    Visibility="{Binding ShowScanningEmptyState, Converter={StaticResource BoolToVis}}">
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Width="440" Margin="24">
+                    <TextBlock Text="Scanning folders for duplicate images..."
+                               FontSize="19" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" Margin="0,0,0,8" />
+                    <TextBlock Text="{Binding StatusMessage}"
+                               FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"
+                               TextTrimming="CharacterEllipsis"
+                               TextAlignment="Center"
+                               Margin="0,0,0,14" />
+                    <ProgressBar Style="{StaticResource ModernProgressBarStyle}"
+                                 Height="8"
+                                 Minimum="0"
+                                 Maximum="{Binding ProgressMaximum, Mode=OneWay}"
+                                 Value="{Binding ProgressValue, Mode=OneWay}"
+                                 IsIndeterminate="{Binding IsProgressIndeterminate, Mode=OneWay}"
+                                 Margin="0,0,0,18" />
+                    <Button Content="Cancel Scan"
+                            Command="{Binding CancelScanCommand}"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            HorizontalAlignment="Center"
+                            Padding="18,7" />
                 </StackPanel>
             </Border>
 
@@ -460,9 +487,19 @@
                                                            Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,10,0" />
                                                 <TextBlock Text="{Binding ModifiedDisplay}" FontSize="11.5"
                                                            Foreground="{StaticResource TextMutedBrush}" Margin="0,0,10,0" />
-                                                <Border CornerRadius="4" Padding="5,1" Background="{StaticResource AccentSoftBrush}">
+                                                <Border CornerRadius="4" Padding="5,1" Background="{StaticResource AccentSoftBrush}" Margin="0,0,6,0">
                                                     <TextBlock Text="{Binding MatchBadgeText}" FontSize="10.5" FontWeight="SemiBold"
                                                                Foreground="{StaticResource AccentBrush}" />
+                                                </Border>
+                                                <Border CornerRadius="4" Padding="5,1" Background="#DCFCE7" Margin="0,0,6,0"
+                                                        Visibility="{Binding IsOriginal, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="Original" FontSize="10.5" FontWeight="SemiBold"
+                                                               Foreground="#15803D" />
+                                                </Border>
+                                                <Border CornerRadius="4" Padding="5,1" Background="{StaticResource WarningSoftBrush}"
+                                                        Visibility="{Binding IsSelectedForDeletion, Converter={StaticResource BoolToVis}}">
+                                                    <TextBlock Text="For deletion" FontSize="10.5" FontWeight="SemiBold"
+                                                               Foreground="{StaticResource WarningBrush}" />
                                                 </Border>
                                             </WrapPanel>
                                         </StackPanel>
@@ -648,6 +685,12 @@
                 </Border>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Move to Originals &amp; For deletion..."
+                            Command="{Binding OrganizeToFoldersCommand}"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Margin="0,0,8,0"
+                            Padding="14,7"
+                            ToolTip="Moves each group's highest-resolution/largest (or unchecked) image to 'Originals' and duplicates marked for deletion to 'For deletion'." />
                     <Button Content="Move Selected to Recycle Bin"
                             Command="{Binding DeleteToRecycleBinCommand}"
                             Style="{StaticResource SecondaryButtonStyle}"

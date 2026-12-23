@@ -14,7 +14,8 @@ public partial class MainWindow : Window
         ViewModel = new MainViewModel(
             pickFoldersCallback: PickFolders,
             confirmCallback: ConfirmAction,
-            notifyCallback: NotifyUser);
+            notifyCallback: NotifyUser,
+            pickDestinationFolderCallback: PickDestinationFolder);
 
         DataContext = ViewModel;
     }
@@ -32,6 +33,24 @@ public partial class MainWindow : Window
         return dialog.ShowDialog(this) == true
             ? dialog.FolderNames
             : [];
+    }
+
+    private string? PickDestinationFolder(string? initialDirectory)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "Choose destination folder for 'Originals' and 'For deletion'",
+            Multiselect = false
+        };
+
+        if (!string.IsNullOrWhiteSpace(initialDirectory) && Directory.Exists(initialDirectory))
+        {
+            dialog.InitialDirectory = initialDirectory;
+        }
+
+        return dialog.ShowDialog(this) == true
+            ? dialog.FolderName
+            : null;
     }
 
     private bool ConfirmAction(string title, string message)

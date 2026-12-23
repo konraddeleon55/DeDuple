@@ -11,4 +11,10 @@ public sealed class ScanProgress
     public bool IsIndeterminate { get; init; }
 
     public string? CurrentFile { get; init; }
+
+    public int ImagesEnumerated { get; init; }
+
+    public int GroupsFound { get; init; }
+
+    public int SkippedCount { get; init; }
 }

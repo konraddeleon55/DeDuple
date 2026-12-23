@@ -9,6 +9,7 @@ public sealed class DuplicateFileViewModel : ObservableObject
 {
     private readonly Action? _onSelectionChanged;
     private bool _isSelectedForDeletion;
+    private bool _isOriginal;
     private BitmapSource? _thumbnail;
     private bool _thumbnailLoadStarted;
 
@@ -73,10 +74,23 @@ public sealed class DuplicateFileViewModel : ObservableObject
         }
     }
 
+    public bool IsOriginal
+    {
+        get => _isOriginal;
+        set => SetProperty(ref _isOriginal, value);
+    }
+
     public BitmapSource? Thumbnail
     {
         get => _thumbnail;
         private set => SetProperty(ref _thumbnail, value);
+    }
+
+    public void RefreshSimilarity()
+    {
+        OnPropertyChanged(nameof(SimilarityPercent));
+        OnPropertyChanged(nameof(SimilarityDisplay));
+        OnPropertyChanged(nameof(MatchBadgeText));
     }
 
     public void SetSelectionSilently(bool isSelected)

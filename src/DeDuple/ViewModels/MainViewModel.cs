@@ -18,6 +18,7 @@ public sealed class MainViewModel : ObservableObject
 {
     private readonly DuplicateScanner _scanner = new();
     private readonly Func<IReadOnlyList<string>>? _pickFoldersCallback;
+    private readonly Func<string?, string?>? _pickDestinationFolderCallback;
     private readonly Func<string, string, bool>? _confirmCallback;
     private readonly Action<string, string>? _notifyCallback;
 
@@ -43,13 +44,16 @@ public sealed class MainViewModel : ObservableObject
     private bool _compareWithFirst;
     private BitmapSource? _referencePreviewImage;
     private bool _isDeleting;
+    private bool _suppressStatsNotifications;
 
     public MainViewModel(
         Func<IReadOnlyList<string>>? pickFoldersCallback = null,
         Func<string, string, bool>? confirmCallback = null,
-        Action<string, string>? notifyCallback = null)
+        Action<string, string>? notifyCallback = null,
+        Func<string?, string?>? pickDestinationFolderCallback = null)
     {
         _pickFoldersCallback = pickFoldersCallback;
+        _pickDestinationFolderCallback = pickDestinationFolderCallback;
         _confirmCallback = confirmCallback;
         _notifyCallback = notifyCallback;
 
@@ -63,8 +67,14 @@ public sealed class MainViewModel : ObservableObject
         DuplicateGroups = new ObservableCollection<DuplicateGroupViewModel>();
         DuplicateGroups.CollectionChanged += (_, _) =>
         {
+            if (_suppressStatsNotifications)
+            {
+                return;
+            }
+
             OnPropertyChanged(nameof(HasResults));
             OnPropertyChanged(nameof(ShowOnboardingEmptyState));
+            OnPropertyChanged(nameof(ShowScanningEmptyState));
             OnPropertyChanged(nameof(ShowNoDuplicatesEmptyState));
             RefreshSummaryStats();
             RaiseCommandStates();
@@ -103,6 +113,9 @@ public sealed class MainViewModel : ObservableObject
         DeletePermanentlyCommand = new AsyncRelayCommand(
             () => DeleteSelectedAsync(permanent: true),
             () => !IsBusy && SelectedForDeletionCount > 0);
+        OrganizeToFoldersCommand = new AsyncRelayCommand(
+            () => OrganizeToFoldersAsync(),
+            () => !IsBusy && DuplicateGroups.Count > 0);
 
         OpenFileCommand = new RelayCommand<DuplicateFileViewModel>(
             file => { if (file is not null) FileDeletionService.OpenFile(file.FullPath); },
@@ -129,6 +142,7 @@ public sealed class MainViewModel : ObservableObject
     public RelayCommand ClearSelectionCommand { get; }
     public AsyncRelayCommand DeleteToRecycleBinCommand { get; }
     public AsyncRelayCommand DeletePermanentlyCommand { get; }
+    public AsyncRelayCommand OrganizeToFoldersCommand { get; }
     public RelayCommand<DuplicateFileViewModel> OpenFileCommand { get; }
     public RelayCommand<DuplicateFileViewModel> RevealInExplorerCommand { get; }
 
@@ -140,7 +154,11 @@ public sealed class MainViewModel : ObservableObject
 
     public bool ShowOnboardingEmptyState => !IsScanning && !HasScanned && DuplicateGroups.Count == 0;
 
+    public bool ShowScanningEmptyState => IsScanning && DuplicateGroups.Count == 0;
+
     public bool ShowNoDuplicatesEmptyState => !IsScanning && HasScanned && DuplicateGroups.Count == 0;
+
+    public bool ShowStatsBar => HasScanned || IsScanning;
 
     public bool IncludeSubfolders
     {
@@ -187,7 +205,9 @@ public sealed class MainViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(IsBusy));
                 OnPropertyChanged(nameof(ShowOnboardingEmptyState));
+                OnPropertyChanged(nameof(ShowScanningEmptyState));
                 OnPropertyChanged(nameof(ShowNoDuplicatesEmptyState));
+                OnPropertyChanged(nameof(ShowStatsBar));
                 RaiseCommandStates();
             }
         }
@@ -226,6 +246,7 @@ public sealed class MainViewModel : ObservableObject
             {
                 OnPropertyChanged(nameof(ShowOnboardingEmptyState));
                 OnPropertyChanged(nameof(ShowNoDuplicatesEmptyState));
+                OnPropertyChanged(nameof(ShowStatsBar));
             }
         }
     }
@@ -404,7 +425,21 @@ public sealed class MainViewModel : ObservableObject
         var ct = _scanCts.Token;
 
         IsScanning = true;
-        DuplicateGroups.Clear();
+        HasScanned = false;
+        TotalImagesScanned = 0;
+        SkippedCount = 0;
+        ScanDurationText = "—";
+
+        _suppressStatsNotifications = true;
+        try
+        {
+            DuplicateGroups.Clear();
+        }
+        finally
+        {
+            _suppressStatsNotifications = false;
+        }
+
         SelectedGroup = null;
         SelectedFile = null;
         PreviewImage = null;
@@ -412,7 +447,13 @@ public sealed class MainViewModel : ObservableObject
         ProgressValue = 0;
         ProgressMaximum = 100;
         IsProgressIndeterminate = true;
-        StatusMessage = "Starting scan...";
+        StatusMessage = "Starting async scan...";
+        OnPropertyChanged(nameof(HasResults));
+        OnPropertyChanged(nameof(ShowOnboardingEmptyState));
+        OnPropertyChanged(nameof(ShowScanningEmptyState));
+        OnPropertyChanged(nameof(ShowNoDuplicatesEmptyState));
+        RefreshSummaryStats();
+        RefreshSelectionStats();
 
         var options = new ScanOptions
         {
@@ -422,60 +463,40 @@ public sealed class MainViewModel : ObservableObject
             MaxHammingDistance = MaxHammingDistance
         };
 
-        var progress = new Progress<ScanProgress>(p =>
-        {
-            IsProgressIndeterminate = p.IsIndeterminate;
-            if (!p.IsIndeterminate && p.TotalCount > 0)
-            {
-                ProgressMaximum = p.TotalCount;
-                ProgressValue = p.ProcessedCount;
-                StatusMessage = string.IsNullOrEmpty(p.CurrentFile)
-                    ? $"{p.Phase}: {p.ProcessedCount:N0} / {p.TotalCount:N0}"
-                    : $"{p.Phase}: {p.ProcessedCount:N0} / {p.TotalCount:N0} — {p.CurrentFile}";
-            }
-            else if (p.ProcessedCount > 0)
-            {
-                StatusMessage = $"{p.Phase}: {p.ProcessedCount:N0} images found...";
-            }
-            else
-            {
-                StatusMessage = $"{p.Phase}...";
-            }
-        });
+        var groupsByKey = new Dictionary<string, DuplicateGroupViewModel>(StringComparer.Ordinal);
+        var nextGroupNumber = 1;
 
         try
         {
-            var result = await _scanner.ScanAsync(options, progress, ct);
-
-            HasScanned = true;
-            TotalImagesScanned = result.TotalImagesScanned;
-            SkippedCount = result.SkippedOrErrorCount;
-            ScanDurationText = result.Elapsed.TotalSeconds < 1
-                ? $"{result.Elapsed.TotalMilliseconds:0} ms"
-                : $"{result.Elapsed.TotalSeconds:0.0} s";
-
-            foreach (var group in result.Groups)
+            await foreach (var evt in _scanner.ScanStreamAsync(options, ct))
             {
-                var groupVm = new DuplicateGroupViewModel(group, RefreshSelectionStats);
-                groupVm.EnsurePreviewThumbnailLoaded();
-                DuplicateGroups.Add(groupVm);
+                switch (evt.Kind)
+                {
+                    case ScanStreamEventKind.Progress when evt.Progress is not null:
+                        ApplyProgress(evt.Progress);
+                        break;
+
+                    case ScanStreamEventKind.GroupUpdated when evt.GroupUpdate is not null:
+                        ApplyGroupUpdate(evt.GroupUpdate, groupsByKey, ref nextGroupNumber);
+                        break;
+
+                    case ScanStreamEventKind.Completed when evt.Result is not null:
+                        ApplyScanCompleted(evt.Result);
+                        break;
+                }
             }
-
-            SelectedGroup = DuplicateGroups.FirstOrDefault();
-
-            ProgressMaximum = 100;
-            ProgressValue = 100;
-            IsProgressIndeterminate = false;
-
-            StatusMessage = DuplicateGroups.Count == 0
-                ? $"Scan complete — no duplicate images found among {result.TotalImagesScanned:N0} images."
-                : $"Found {result.Groups.Count:N0} duplicate group{(result.Groups.Count == 1 ? "" : "s")} ({result.TotalDuplicateFiles:N0} files, {FileSizeFormatter.FormatBytes(result.TotalReclaimableBytes)} reclaimable) in {ScanDurationText}.";
         }
         catch (OperationCanceledException)
         {
+            SortAndRenumberGroups();
+            HasScanned = DuplicateGroups.Count > 0 || TotalImagesScanned > 0;
             IsProgressIndeterminate = false;
             ProgressValue = 0;
-            StatusMessage = "Scan canceled.";
+            StatusMessage = DuplicateGroups.Count > 0
+                ? $"Scan canceled — showing {DuplicateGroups.Count:N0} duplicate group{(DuplicateGroups.Count == 1 ? "" : "s")} found so far."
+                : "Scan canceled.";
+            RefreshSummaryStats();
+            RefreshSelectionStats();
         }
         catch (Exception ex)
         {
@@ -489,6 +510,175 @@ public sealed class MainViewModel : ObservableObject
             IsScanning = false;
             _scanCts?.Dispose();
             _scanCts = null;
+        }
+    }
+
+    private void ApplyProgress(ScanProgress p)
+    {
+        if (p.ImagesEnumerated > 0 || TotalImagesScanned == 0)
+        {
+            TotalImagesScanned = p.ImagesEnumerated;
+        }
+
+        SkippedCount = p.SkippedCount;
+        IsProgressIndeterminate = p.IsIndeterminate;
+
+        if (!p.IsIndeterminate && p.TotalCount > 0)
+        {
+            ProgressMaximum = p.TotalCount;
+            ProgressValue = Math.Min(p.ProcessedCount, p.TotalCount);
+            StatusMessage = string.IsNullOrEmpty(p.CurrentFile)
+                ? $"{p.Phase}: {p.ProcessedCount:N0} / {p.TotalCount:N0}"
+                : $"{p.Phase}: {p.ProcessedCount:N0} / {p.TotalCount:N0} — {p.CurrentFile}";
+        }
+        else if (p.ProcessedCount > 0)
+        {
+            StatusMessage = string.IsNullOrEmpty(p.CurrentFile)
+                ? $"{p.Phase}: {p.ProcessedCount:N0} processed..."
+                : $"{p.Phase}: {p.ProcessedCount:N0} — {p.CurrentFile}";
+        }
+        else
+        {
+            StatusMessage = $"{p.Phase}...";
+        }
+    }
+
+    private void ApplyGroupUpdate(
+        DuplicateGroupUpdate update,
+        Dictionary<string, DuplicateGroupViewModel> groupsByKey,
+        ref int nextGroupNumber)
+    {
+        DuplicateGroupViewModel? groupVm = null;
+        var wasSelectedMerged = false;
+
+        if (update.MergedFromGroupKeys.Count > 0)
+        {
+            _suppressStatsNotifications = true;
+            try
+            {
+                foreach (var oldKey in update.MergedFromGroupKeys)
+                {
+                    if (groupsByKey.Remove(oldKey, out var oldGroup))
+                    {
+                        if (ReferenceEquals(SelectedGroup, oldGroup))
+                        {
+                            wasSelectedMerged = true;
+                        }
+
+                        DuplicateGroups.Remove(oldGroup);
+                    }
+                }
+            }
+            finally
+            {
+                _suppressStatsNotifications = false;
+            }
+        }
+
+        if (groupsByKey.TryGetValue(update.GroupKey, out var existing))
+        {
+            existing.UpdateFromStream(update.Files, update.SimilarityPercent);
+            groupVm = existing;
+
+            if (ReferenceEquals(SelectedGroup, existing))
+            {
+                existing.EnsureAllFileThumbnailsLoaded();
+            }
+
+            RefreshSummaryStats();
+        }
+        else
+        {
+            groupVm = new DuplicateGroupViewModel(
+                update.GroupKey,
+                nextGroupNumber++,
+                update.MatchMode,
+                update.SimilarityPercent,
+                update.Files,
+                RefreshSelectionStats);
+
+            groupVm.EnsurePreviewThumbnailLoaded();
+            groupsByKey[update.GroupKey] = groupVm;
+            DuplicateGroups.Add(groupVm);
+        }
+
+        if (SelectedGroup is null || wasSelectedMerged)
+        {
+            SelectedGroup = groupVm;
+        }
+    }
+
+    private void ApplyScanCompleted(ScanResult result)
+    {
+        HasScanned = true;
+        TotalImagesScanned = result.TotalImagesScanned;
+        SkippedCount = result.SkippedOrErrorCount;
+        ScanDurationText = result.Elapsed.TotalSeconds < 1
+            ? $"{result.Elapsed.TotalMilliseconds:0} ms"
+            : $"{result.Elapsed.TotalSeconds:0.0} s";
+
+        SortAndRenumberGroups();
+
+        if (SelectedGroup is null)
+        {
+            SelectedGroup = DuplicateGroups.FirstOrDefault();
+        }
+
+        ProgressMaximum = 100;
+        ProgressValue = 100;
+        IsProgressIndeterminate = false;
+
+        RefreshSummaryStats();
+        RefreshSelectionStats();
+
+        StatusMessage = DuplicateGroups.Count == 0
+            ? $"Scan complete — no duplicate images found among {result.TotalImagesScanned:N0} images."
+            : $"Found {result.Groups.Count:N0} duplicate group{(result.Groups.Count == 1 ? "" : "s")} ({result.TotalDuplicateFiles:N0} files, {FileSizeFormatter.FormatBytes(result.TotalReclaimableBytes)} reclaimable) in {ScanDurationText}.";
+    }
+
+    private void SortAndRenumberGroups()
+    {
+        if (DuplicateGroups.Count == 0)
+        {
+            return;
+        }
+
+        var selectedGroup = SelectedGroup;
+        var selectedFile = SelectedFile;
+
+        var sorted = DuplicateGroups
+            .OrderByDescending(g => g.ReclaimableSizeBytes)
+            .ThenByDescending(g => g.FileCount)
+            .ToList();
+
+        _suppressStatsNotifications = true;
+        try
+        {
+            DuplicateGroups.Clear();
+            for (var i = 0; i < sorted.Count; i++)
+            {
+                sorted[i].GroupNumber = i + 1;
+                DuplicateGroups.Add(sorted[i]);
+            }
+        }
+        finally
+        {
+            _suppressStatsNotifications = false;
+        }
+
+        if (selectedGroup is not null && DuplicateGroups.Contains(selectedGroup))
+        {
+            _selectedGroup = selectedGroup;
+            OnPropertyChanged(nameof(SelectedGroup));
+            if (selectedFile is not null && selectedGroup.Files.Contains(selectedFile))
+            {
+                _selectedFile = selectedFile;
+                OnPropertyChanged(nameof(SelectedFile));
+            }
+        }
+        else
+        {
+            SelectedGroup = DuplicateGroups.FirstOrDefault();
         }
     }
 
@@ -512,11 +702,11 @@ public sealed class MainViewModel : ObservableObject
 
     public void AutoSelectKeepLargest()
     {
-        ApplyAutoSelection(files => files
-            .OrderByDescending(f => f.PixelArea)
-            .ThenByDescending(f => f.FileSize)
-            .ThenBy(f => f.FullPath, StringComparer.OrdinalIgnoreCase)
-            .First());
+        ApplyAutoSelection(files =>
+        {
+            var keeperModel = FileOrganizerService.PickOriginal(files.Select(f => f.Model));
+            return files.First(f => ReferenceEquals(f.Model, keeperModel));
+        });
         StatusMessage = "Selected duplicates to delete (keeping highest-resolution/largest file in each group).";
     }
 
@@ -534,6 +724,218 @@ public sealed class MainViewModel : ObservableObject
 
         RefreshSelectionStats();
         StatusMessage = "Selection cleared.";
+    }
+
+    public async Task OrganizeToFoldersAsync(string? destinationFolderOverride = null)
+    {
+        if (DuplicateGroups.Count == 0 || IsBusy)
+        {
+            return;
+        }
+
+        var entries = new List<(DuplicateGroupViewModel Group, DuplicateFileViewModel File, OrganizePlanItem PlanItem)>();
+        var groupsWithoutOriginal = 0;
+
+        foreach (var group in DuplicateGroups)
+        {
+            if (group.Files.Count == 0)
+            {
+                continue;
+            }
+
+            var checkedFiles = group.Files.Where(f => f.IsSelectedForDeletion).ToList();
+            if (checkedFiles.Count == 0)
+            {
+                // No manual selection in this group: pick highest-resolution / largest as Original, move rest to For deletion
+                var original = group.ResolveOriginalFile();
+                if (original is not null)
+                {
+                    entries.Add((group, original, new OrganizePlanItem(original.FullPath, IsOriginal: true, original.FileSize)));
+                    foreach (var file in group.Files.Where(f => !ReferenceEquals(f, original)))
+                    {
+                        entries.Add((group, file, new OrganizePlanItem(file.FullPath, IsOriginal: false, file.FileSize)));
+                    }
+                }
+            }
+            else
+            {
+                // Respect manual checkboxes: pick highest-res / largest among unchecked as Original, move checked to For deletion
+                var original = group.ResolveOriginalFile();
+                if (original is not null)
+                {
+                    entries.Add((group, original, new OrganizePlanItem(original.FullPath, IsOriginal: true, original.FileSize)));
+                }
+                else
+                {
+                    groupsWithoutOriginal++;
+                }
+
+                foreach (var file in checkedFiles)
+                {
+                    entries.Add((group, file, new OrganizePlanItem(file.FullPath, IsOriginal: false, file.FileSize)));
+                }
+            }
+        }
+
+        if (entries.Count == 0)
+        {
+            return;
+        }
+
+        string? destinationBaseFolder;
+        if (!string.IsNullOrWhiteSpace(destinationFolderOverride))
+        {
+            destinationBaseFolder = destinationFolderOverride;
+        }
+        else if (_pickDestinationFolderCallback is not null)
+        {
+            destinationBaseFolder = _pickDestinationFolderCallback(SearchFolders.FirstOrDefault());
+        }
+        else
+        {
+            destinationBaseFolder = SearchFolders.FirstOrDefault();
+        }
+
+        if (string.IsNullOrWhiteSpace(destinationBaseFolder))
+        {
+            return;
+        }
+
+        var originalsCount = entries.Count(e => e.PlanItem.IsOriginal);
+        var forDeletionCount = entries.Count(e => !e.PlanItem.IsOriginal);
+        var forDeletionBytes = entries.Where(e => !e.PlanItem.IsOriginal).Sum(e => e.PlanItem.FileSize);
+
+        var originalsDir = Path.Combine(destinationBaseFolder, FileOrganizerService.OriginalsFolderName);
+        var forDeletionDir = Path.Combine(destinationBaseFolder, FileOrganizerService.ForDeletionFolderName);
+
+        var message = $"Move duplicate groups into organized folders?\n\n"
+            + $"• {FileOrganizerService.OriginalsFolderName} ({originalsCount:N0} file{(originalsCount == 1 ? "" : "s")}):\n  {originalsDir}\n\n"
+            + $"• {FileOrganizerService.ForDeletionFolderName} ({forDeletionCount:N0} file{(forDeletionCount == 1 ? "" : "s")}, {FileSizeFormatter.FormatBytes(forDeletionBytes)}):\n  {forDeletionDir}";
+
+        if (groupsWithoutOriginal > 0)
+        {
+            message += $"\n\nWarning: {groupsWithoutOriginal:N0} group{(groupsWithoutOriginal == 1 ? " has" : "s have")} all copies checked for deletion and no Original will be kept.";
+        }
+
+        if (_confirmCallback is not null && !_confirmCallback("Organize Duplicates", message))
+        {
+            return;
+        }
+
+        // Release preview references before moving
+        var targetPaths = entries.Select(e => e.File.FullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (SelectedFile is not null && targetPaths.Contains(SelectedFile.FullPath))
+        {
+            PreviewImage = null;
+        }
+
+        if (ReferenceFile is not null && targetPaths.Contains(ReferenceFile.FullPath))
+        {
+            ReferencePreviewImage = null;
+        }
+
+        _isDeleting = true;
+        OnPropertyChanged(nameof(IsBusy));
+        RaiseCommandStates();
+        ProgressValue = 0;
+        ProgressMaximum = entries.Count;
+        IsProgressIndeterminate = false;
+        StatusMessage = "Organizing files into Originals and For deletion...";
+
+        var progress = new Progress<(int Done, int Total, string CurrentFile)>(p =>
+        {
+            ProgressMaximum = p.Total;
+            ProgressValue = p.Done;
+            StatusMessage = $"Organizing files: {p.Done:N0} / {p.Total:N0} — {p.CurrentFile}";
+        });
+
+        try
+        {
+            var plan = entries.Select(e => e.PlanItem).ToList();
+            var result = await FileOrganizerService.OrganizeAsync(destinationBaseFolder, plan, progress);
+
+            var failedPaths = result.Failures
+                .Select(f => f.Path)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var movedSet = entries
+                .Where(e => !failedPaths.Contains(e.File.FullPath))
+                .Select(e => e.File)
+                .ToHashSet();
+
+            var groupsToRemove = new List<DuplicateGroupViewModel>();
+            foreach (var group in DuplicateGroups)
+            {
+                var toRemove = group.Files.Where(movedSet.Contains).ToList();
+                foreach (var file in toRemove)
+                {
+                    group.Files.Remove(file);
+                }
+
+                if (group.Files.Count < 2)
+                {
+                    groupsToRemove.Add(group);
+                }
+                else
+                {
+                    group.RecalculateStats();
+                    group.RefreshPreviewThumbnail();
+                }
+            }
+
+            foreach (var group in groupsToRemove)
+            {
+                DuplicateGroups.Remove(group);
+            }
+
+            for (var i = 0; i < DuplicateGroups.Count; i++)
+            {
+                DuplicateGroups[i].GroupNumber = i + 1;
+            }
+
+            if (SelectedGroup is not null && !DuplicateGroups.Contains(SelectedGroup))
+            {
+                SelectedGroup = DuplicateGroups.FirstOrDefault();
+            }
+            else if (SelectedGroup is not null && SelectedFile is not null && !SelectedGroup.Files.Contains(SelectedFile))
+            {
+                SelectedFile = SelectedGroup.Files.FirstOrDefault();
+                _ = LoadReferencePreviewAsync();
+            }
+
+            RefreshSummaryStats();
+            RefreshSelectionStats();
+
+            var status = $"Moved {result.OriginalsMoved:N0} original{(result.OriginalsMoved == 1 ? "" : "s")} to '{FileOrganizerService.OriginalsFolderName}' and {result.ForDeletionMoved:N0} duplicate{(result.ForDeletionMoved == 1 ? "" : "s")} ({FileSizeFormatter.FormatBytes(result.ForDeletionBytes)}) to '{FileOrganizerService.ForDeletionFolderName}'.";
+            if (result.SkippedAlreadyInPlace > 0)
+            {
+                status += $" ({result.SkippedAlreadyInPlace:N0} already in place.)";
+            }
+
+            if (result.Failures.Count > 0)
+            {
+                status += $" {result.Failures.Count:N0} failed.";
+            }
+
+            StatusMessage = status;
+
+            if (result.Failures.Count > 0)
+            {
+                var preview = string.Join("\n", result.Failures.Take(5).Select(f => $"• {Path.GetFileName(f.Path)}: {f.Error}"));
+                if (result.Failures.Count > 5)
+                {
+                    preview += $"\n...and {result.Failures.Count - 5} more.";
+                }
+
+                _notifyCallback?.Invoke("Some Files Could Not Be Moved", preview);
+            }
+        }
+        finally
+        {
+            _isDeleting = false;
+            OnPropertyChanged(nameof(IsBusy));
+            RaiseCommandStates();
+        }
     }
 
     public async Task DeleteSelectedAsync(bool permanent)
@@ -813,5 +1215,6 @@ public sealed class MainViewModel : ObservableObject
         ClearSelectionCommand.RaiseCanExecuteChanged();
         DeleteToRecycleBinCommand.RaiseCanExecuteChanged();
         DeletePermanentlyCommand.RaiseCanExecuteChanged();
+        OrganizeToFoldersCommand.RaiseCanExecuteChanged();
     }
 }
