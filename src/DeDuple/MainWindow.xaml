@@ -431,6 +431,9 @@
                                 <TextBlock Text="Auto-select all groups:" FontSize="12" FontWeight="Medium"
                                            Foreground="{StaticResource TextSecondaryBrush}"
                                            VerticalAlignment="Center" Margin="0,0,8,0" />
+                                <Button Content="Keep Original" Command="{Binding AutoSelectKeepOriginalCommand}"
+                                        Style="{StaticResource SecondaryButtonStyle}" Padding="9,4" Margin="0,0,5,0" FontSize="12"
+                                        ToolTip="Keep the detected Original in each group (highest resolution / largest file, then oldest date) and mark all other copies for deletion." />
                                 <Button Content="Keep Oldest" Command="{Binding AutoSelectKeepOldestCommand}"
                                         Style="{StaticResource SecondaryButtonStyle}" Padding="9,4" Margin="0,0,5,0" FontSize="12" />
                                 <Button Content="Keep Newest" Command="{Binding AutoSelectKeepNewestCommand}"

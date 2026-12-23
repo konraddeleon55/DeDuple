@@ -634,6 +634,39 @@ public sealed class DuplicateScannerTests : IDisposable
         Assert.True(File.Exists(Path.Combine(destDir, FileOrganizerService.ForDeletionFolderName, "exact_1.png")));
     }
 
+    [Fact]
+    public async Task MainViewModel_AutoSelectKeepOriginal_KeepsDetectedOriginalAndMarksDuplicates()
+    {
+        var hiResPng = Path.Combine(_tempRoot, "scene_hi.png");
+        var lowResJpg = Path.Combine(_tempRoot, "scene_lo.jpg");
+        var pattern = CreatePatternBitmap(320, 240, variant: 0);
+        SavePng(hiResPng, pattern);
+        var scaled = new TransformedBitmap(pattern, new ScaleTransform(0.5, 0.5));
+        scaled.Freeze();
+        SaveJpeg(lowResJpg, scaled, quality: 75);
+
+        var vm = new MainViewModel
+        {
+            SelectedScanMode = ScanMode.VisuallySimilar,
+            MaxHammingDistance = 6
+        };
+        vm.AddFolders([_tempRoot]);
+        await vm.ScanAsync();
+
+        Assert.Single(vm.DuplicateGroups);
+        vm.AutoSelectKeepOriginal();
+
+        var group = vm.DuplicateGroups[0];
+        var original = group.Files.Single(f => f.FullPath == hiResPng);
+        var duplicate = group.Files.Single(f => f.FullPath == lowResJpg);
+
+        Assert.True(original.IsOriginal);
+        Assert.False(original.IsSelectedForDeletion);
+        Assert.False(duplicate.IsOriginal);
+        Assert.True(duplicate.IsSelectedForDeletion);
+        Assert.Equal(1, vm.SelectedForDeletionCount);
+    }
+
     private static void SaveGradientPng(string path, int width, int height, int seedA, int seedB)
     {
         var pixels = new byte[width * height * 4];

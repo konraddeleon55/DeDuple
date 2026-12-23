@@ -102,6 +102,7 @@ public sealed class MainViewModel : ObservableObject
         ScanCommand = new AsyncRelayCommand(ScanAsync, () => !IsBusy && SearchFolders.Count > 0);
         CancelScanCommand = new RelayCommand(CancelScan, () => IsScanning);
 
+        AutoSelectKeepOriginalCommand = new RelayCommand(AutoSelectKeepOriginal, () => !IsBusy && DuplicateGroups.Count > 0);
         AutoSelectKeepOldestCommand = new RelayCommand(AutoSelectKeepOldest, () => !IsBusy && DuplicateGroups.Count > 0);
         AutoSelectKeepNewestCommand = new RelayCommand(AutoSelectKeepNewest, () => !IsBusy && DuplicateGroups.Count > 0);
         AutoSelectKeepLargestCommand = new RelayCommand(AutoSelectKeepLargest, () => !IsBusy && DuplicateGroups.Count > 0);
@@ -136,6 +137,7 @@ public sealed class MainViewModel : ObservableObject
     public RelayCommand ClearFoldersCommand { get; }
     public AsyncRelayCommand ScanCommand { get; }
     public RelayCommand CancelScanCommand { get; }
+    public RelayCommand AutoSelectKeepOriginalCommand { get; }
     public RelayCommand AutoSelectKeepOldestCommand { get; }
     public RelayCommand AutoSelectKeepNewestCommand { get; }
     public RelayCommand AutoSelectKeepLargestCommand { get; }
@@ -682,6 +684,16 @@ public sealed class MainViewModel : ObservableObject
         }
     }
 
+    public void AutoSelectKeepOriginal()
+    {
+        ApplyAutoSelection(files =>
+        {
+            var keeperModel = FileOrganizerService.PickOriginal(files.Select(f => f.Model));
+            return files.First(f => ReferenceEquals(f.Model, keeperModel));
+        });
+        StatusMessage = "Selected duplicates to delete (keeping the detected Original in each group).";
+    }
+
     public void AutoSelectKeepOldest()
     {
         ApplyAutoSelection(files => files
@@ -702,12 +714,12 @@ public sealed class MainViewModel : ObservableObject
 
     public void AutoSelectKeepLargest()
     {
-        ApplyAutoSelection(files =>
-        {
-            var keeperModel = FileOrganizerService.PickOriginal(files.Select(f => f.Model));
-            return files.First(f => ReferenceEquals(f.Model, keeperModel));
-        });
-        StatusMessage = "Selected duplicates to delete (keeping highest-resolution/largest file in each group).";
+        ApplyAutoSelection(files => files
+            .OrderByDescending(f => f.FileSize)
+            .ThenByDescending(f => f.PixelArea)
+            .ThenBy(f => f.FullPath, StringComparer.OrdinalIgnoreCase)
+            .First());
+        StatusMessage = "Selected duplicates to delete (keeping largest file in each group).";
     }
 
     public void ClearSelection()
@@ -1209,6 +1221,7 @@ public sealed class MainViewModel : ObservableObject
         ClearFoldersCommand.RaiseCanExecuteChanged();
         ScanCommand.RaiseCanExecuteChanged();
         CancelScanCommand.RaiseCanExecuteChanged();
+        AutoSelectKeepOriginalCommand.RaiseCanExecuteChanged();
         AutoSelectKeepOldestCommand.RaiseCanExecuteChanged();
         AutoSelectKeepNewestCommand.RaiseCanExecuteChanged();
         AutoSelectKeepLargestCommand.RaiseCanExecuteChanged();
