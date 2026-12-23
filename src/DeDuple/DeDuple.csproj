@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>DeDuple</AssemblyName>
+    <RootNamespace>DeDuple</RootNamespace>
+    <ApplicationTitle>DeDuple - Duplicate Image Finder</ApplicationTitle>
+    <Description>Search folders and subfolders for exact and visually similar duplicate images.</Description>
+  </PropertyGroup>
+
+</Project>
